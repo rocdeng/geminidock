@@ -13,6 +13,7 @@ import os
 import plistlib
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ WORK_DIR = Path(__file__).resolve().parent
 CLI_BIN = WORK_DIR / "gemini-app-run"
 HELPER_SRC = WORK_DIR / "ax_helper.swift"
 HELPER_BIN = WORK_DIR / "gemini-ax-helper"
+MCP_SERVER = WORK_DIR / "mcp_server.py"
 
 
 FAKE_HELPER_PY = r'''#!/usr/bin/env python3
@@ -1580,6 +1582,42 @@ function run(argv) {
         self.assertEqual(st.get("continue_count"), 0)
         self.assertTrue(bool(st.get("app_checked_at")))
 
+    def test_warn_when_task_dir_not_gitignored(self):
+        """位于 git 仓库内且 .gemini-task/ 未被忽略时提示；已忽略或非仓库时不提示。"""
+        import contextlib
+        import io
+
+        loader = importlib.machinery.SourceFileLoader("gappr_warn", str(CLI_BIN))
+        spec = importlib.util.spec_from_loader("gappr_warn", loader)
+        mod = importlib.util.module_from_spec(spec)
+        with contextlib.redirect_stderr(io.StringIO()):
+            sys.argv = ["gemini-app-run", "check"]
+            loader.exec_module(mod)
+
+        def warns(project_dir):
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                mod.warn_if_task_dir_not_ignored(project_dir, project_dir / ".gemini-task" / "x")
+            return "未被 .gitignore 忽略" in buf.getvalue()
+
+        cases = self.root / "gitignore_cases"
+        for name, gitignore in (("ignored", ".gemini-task/\n"), ("not_ignored", "")):
+            d = cases / name
+            d.mkdir(parents=True)
+            if gitignore:
+                (d / ".gitignore").write_text(gitignore, encoding="utf-8")
+            subprocess.run(["git", "init", "-q", str(d)], capture_output=True, text=True)
+        not_repo = cases / "not_repo"
+        not_repo.mkdir()
+        subproject = cases / "not_ignored" / "subproject"
+        subproject.mkdir()
+
+        self.assertFalse(warns(cases / "ignored"), "已被 .gitignore 忽略时不应提示")
+        self.assertTrue(warns(cases / "not_ignored"), "未忽略时应提示可能误提交")
+        self.assertFalse(warns(not_repo), "不是 git 仓库时不应提示")
+        self.assertTrue(warns(subproject), "仓库子目录内未忽略时也应提示")
+        self.assertFalse(warns(cases / "missing"), "项目目录不存在时不应报错")
+
     def test_tool_confirmation_approved_only_in_live_poll(self):
         """活动任务获准点击工具确认，普通状态检查保持只读。"""
         cid = "sidebar.conversation.c_tool_confirm"
@@ -1600,6 +1638,14 @@ function run(argv) {
         calls = [item for item in self._read_logs() if item["cmd"] == "conv-status"]
         self.assertTrue(calls[0]["tool_allowed"], calls)
         self.assertFalse(calls[1]["tool_allowed"], calls)
+        # 每次自动点击「允许」都应记入 tool_allowances.jsonl，供事后审计。
+        allowance_file = self.state_dir / "tool_allowances.jsonl"
+        self.assertTrue(allowance_file.is_file(), "缺少自动允许日志 tool_allowances.jsonl")
+        allowances = [json.loads(line) for line in allowance_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([item["tool"] for item in allowances], ["Start Process"], allowances)
+        self.assertEqual(allowances[0]["conv_id"], cid)
+        self.assertTrue(allowances[0]["task_id"], allowances)
+        self.assertEqual(stat.S_IMODE(allowance_file.stat().st_mode), 0o600)
         active = subprocess.run([str(CLI_BIN), "conv-activity", "--conv-id", cid], env=dict(
             env, FAKE_CONV_STATUS_SEQ=json.dumps(["tool_confirmation"])), capture_output=True, text=True)
         self.assertIsNone(json.loads(active.stdout)["tool_allowed"])
@@ -3317,6 +3363,89 @@ function run(argv) {
         self.assertEqual(st.get("requested_model_tier"), "strongest", st)
         self.assertFalse(st.get("model_readable"), st)
         self.assertEqual(st.get("model_tier"), "", st)
+
+
+class TestSecurityHardening(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gapp-security-test-")
+        self.root = Path(self.tmp.name).resolve()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _mcp_request(self, requests):
+        env = dict(os.environ, GEMINI_APP_RUN_BIN="/usr/bin/true", GEMINI_APP_RUN_STATE_DIR=str(self.root / "state"))
+        proc = subprocess.run(
+            [sys.executable, str(MCP_SERVER)],
+            input="\n".join(json.dumps(req) for req in requests) + "\n",
+            capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
+        return [json.loads(line) for line in proc.stdout.splitlines()]
+
+    def test_mcp_rejects_invalid_params_without_exiting(self):
+        requests = []
+        for idx, timeout in enumerate((float("nan"), float("inf"), float("-inf"), 0, 241), 1):
+            requests.append({"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {
+                "name": "dispatch", "arguments": {"dir": "/tmp", "brief_text": "x", "timeout": timeout},
+            }})
+        requests += [
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "status", "arguments": []}},
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["status"]},
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": "status"},
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "status", "arguments": None}},
+            {"jsonrpc": "2.0", "id": 10, "method": "ping", "params": {}},
+        ]
+        responses = self._mcp_request(requests)
+        self.assertEqual(len(responses), len(requests))
+        self.assertTrue(all(item["error"]["code"] == -32602 for item in responses[:8]), responses)
+        self.assertIn("result", responses[8], "arguments:null 应保持兼容")
+        self.assertEqual(responses[9], {"jsonrpc": "2.0", "id": 10, "result": {}})
+
+    def test_existing_lock_file_permissions_are_tightened(self):
+        import run_status
+
+        state = self.root / "state"
+        state.mkdir()
+        lock = state / "dispatch.lock"
+        lock.touch(mode=0o666)
+        lock.chmod(0o666)
+        with run_status.open_private(lock):
+            pass
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+
+        directory = state / "tasks"
+        directory.mkdir(mode=0o777)
+        directory.chmod(0o777)
+        run_status.ensure_private_dir(directory)
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+
+    def test_install_and_uninstall_reject_unmarked_existing_directory(self):
+        home = self.root / "home"
+        home.mkdir()
+        ordinary = home / "Documents"
+        ordinary.mkdir()
+        cases = [
+            (["bash", str(WORK_DIR / "install.sh"), "--dry-run"], "GEMINIDOCK_DIR"),
+            (["bash", str(WORK_DIR / "uninstall.sh"), "--dry-run"], "GEMINIDOCK_DIR"),
+            (["bash", str(WORK_DIR / "setup-mcp.sh"), "--uninstall", "--dry-run"], "GEMINI_APP_MCP_DIR"),
+        ]
+        for command, env_name in cases:
+            env = dict(os.environ, HOME=str(home), **{env_name: str(ordinary)})
+            proc = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0, (command, proc.stdout, proc.stderr))
+            self.assertIn("标记", proc.stderr)
+
+        marked = self.root / "marked"
+        marked.mkdir()
+        (marked / "gemini-app-run").touch()
+        proc = subprocess.run(
+            ["bash", str(WORK_DIR / "uninstall.sh"), "--dry-run"],
+            env=dict(os.environ, HOME=str(home), GEMINIDOCK_DIR=str(marked)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
+        self.assertTrue((marked / "gemini-app-run").exists(), "dry-run 不应修改标记目录")
 
 
 if __name__ == "__main__":

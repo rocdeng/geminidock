@@ -47,11 +47,30 @@ while [[ $# -gt 0 ]]; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# 拒绝会把 rm -rf 指向家目录、根目录或空值的安装路径
+assert_safe_install_dir() {
+  local dir="$1" resolved home_resolved default_resolved
+  resolved="$(cd "$dir" 2>/dev/null && pwd -P)" || resolved="$dir"
+  home_resolved="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_resolved="$HOME"
+  default_resolved="$(cd "$HOME/.local/share/geminidock" 2>/dev/null && pwd -P || echo "$HOME/.local/share/geminidock")"
+  if [[ -z "$dir" || "$resolved" == "/" || "$resolved" == "$home_resolved" || "$resolved" == "/Users" || "$resolved" == "/private/tmp" ]]; then
+    echo "错误：拒绝使用不安全的安装目录：'${dir}'（不能为空，也不能是家目录、根目录或系统目录）" >&2
+    exit 1
+  fi
+  if [[ -d "$resolved" && "$resolved" != "$default_resolved" && ! -f "$resolved/gemini-app-run" ]]; then
+    echo "错误：安装目录已存在但没有 gemini-app-run 标记：'${dir}'。为避免覆盖普通目录，请使用空目录或已有 GeminiDock 安装目录。" >&2
+    exit 1
+  fi
+}
+
 BIN_DIR="$HOME/.local/bin"
 BIN_LINK="$BIN_DIR/gemini-app-run"
 DOCK_LINK="$BIN_DIR/geminidock"
 
 echo "=== GeminiDock 安装 ==="
+
+assert_safe_install_dir "$INSTALL_DIR"
 
 # 1. 系统与架构检查（macOS 15+ & Apple Silicon arm64，对齐官方 Gemini.app 最低要求）
 OS_NAME="$(uname -s)"

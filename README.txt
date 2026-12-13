@@ -96,7 +96,7 @@ gemini-app-run 使用说明（纯后台派发版）
 
 五、状态目录与测试环境变量
 --------------------------------------------------------------------------------
-- `GEMINI_APP_RUN_STATE_DIR`：状态文件与派发锁目录（默认 `/tmp/gemini-app-run-state`）
+- `GEMINI_APP_RUN_STATE_DIR`：状态文件与派发锁目录（默认 `~/.local/share/geminidock/state`，目录 `0700`、文件 `0600`）
 - `GEMINI_APP_RUN_PLIST`：覆盖读取的 plist 路径（测试用）
 - `GEMINI_APP_RUN_ACCOUNT_CONFIG`：覆盖读取的 `account_config` 路径（多账号解析/测试用）
 - `GEMINI_APP_RUN_USER_ALIAS`：强制指定 Gemini 账号别名（如 `user3`，覆盖 `account_config` 自动检测）

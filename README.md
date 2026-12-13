@@ -220,7 +220,7 @@ bash setup-mcp.sh
 
 ## 安全与隐私边界
 
-- **纯本地运行**：无遥测、不上传配置、不外传密钥。运行时状态仅保存在 `/tmp/gemini-app-run-state` 与 `<项目>/.gemini-task/`。
+- **纯本地运行**：无遥测、不上传配置、不外传密钥。运行时状态仅保存在 `~/.local/share/geminidock/state`（目录 `0700`、文件 `0600`）与 `<项目>/.gemini-task/`。
 - **尊重 macOS 系统边界**：绝不绕过 macOS TCC 权限或 Gemini App 的 Security-Scoped Bookmark，辅助功能授权与文件夹连接均须用户本人在系统/App 界面中显式批准。
 - **限定范围的自动确认**：仅在已租用的自动化任务会话中自动点击标准工具运行确认卡（`要运行吗` / `Do you want to run`），不会乱点其他系统弹窗或无关按钮。
 - **仅限回环监听**：可选 `desktop-commander` 网关严格监听 `127.0.0.1`，并受 `0600` 权限的 32 字节随机 Bearer Key 保护。

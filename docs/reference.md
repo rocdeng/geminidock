@@ -85,7 +85,7 @@ bash uninstall.sh [--dry-run] [--all]
 | :--- | :--- | :--- |
 | `GEMINIDOCK_DIR` | `~/.local/share/geminidock` | 安装根目录 |
 | `GEMINI_APP_RUN_BIN` | `<脚本目录>/gemini-app-run` | 覆盖 `mcp_server.py` 调用的 CLI 路径 |
-| `GEMINI_APP_RUN_STATE_DIR` | `/tmp/gemini-app-run-state` | 任务状态、派发公平锁（`dispatch.lock`）与槽位池（`conv_pool.json`）目录 |
+| `GEMINI_APP_RUN_STATE_DIR` | `~/.local/share/geminidock/state` | 任务状态、派发公平锁（`dispatch.lock`）与槽位池（`conv_pool.json`）目录（目录 `0700`、文件 `0600`）。其中 `tool_allowances.jsonl` 逐条记录自动点击「允许」的工具确认（时间、会话 ID、任务 ID、工具名），可用于审计 |
 | `GEMINI_APP_RUN_HELPER_BIN` | `<脚本目录>/gemini-ax-helper` | 覆盖原生 Swift 助手路径（测试用） |
 | `GEMINI_APP_RUN_PLIST` | `~/Library/Preferences/com.google.GeminiMacOS.plist` | 覆盖 Gemini App 配置 plist 路径（测试用） |
 | `GEMINI_APP_RUN_ACCOUNT_CONFIG` | `~/Library/Application Support/com.google.GeminiMacOS/account_config` | 覆盖 Gemini App 当前账号配置文件路径（多账号解析与测试用） |

@@ -1,6 +1,7 @@
 """Shared Gemini App queue, progress, and stop receipts."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fcntl
 import json
@@ -12,6 +13,7 @@ import time
 from pathlib import Path
 
 
+DEFAULT_STATE_DIR = Path.home() / '.local/share/geminidock/state'
 STOP_MESSAGE = 'Gemini App 出问题,已停工;修好后再重派'
 UNMOUNTED_MESSAGE = 'Gemini App 没连这个目录,请先在设置中关联父目录'
 PAUSE_FILE = 'gemini-app-paused'
@@ -37,9 +39,46 @@ def read_json(path):
         return {}
 
 
+def state_dir():
+    return Path(os.environ.get('GEMINI_APP_RUN_STATE_DIR') or DEFAULT_STATE_DIR)
+
+
+def ensure_private_dir(path):
+    """创建状态目录并收紧为 0700；状态文件含项目路径、任务书与提示词，不应让其他本地用户读取。"""
+    path.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        path.chmod(0o700)
+
+
+def write_private_text(path, text):
+    """以 0600 新建或覆写状态文件。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as fh:
+        fh.write(text)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+def open_private(path):
+    """以 0600 新建或打开锁文件，并收紧已有文件的权限。"""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with contextlib.suppress(OSError):
+        os.fchmod(fd, 0o600)
+    return os.fdopen(fd, 'r+')
+
+
+def append_private_line(path, line):
+    """以 0600 新建状态日志并追加一行。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, 'a') as fh:
+        fh.write(line)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
 def write_json(path, value):
     tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
-    tmp.write_text(json.dumps(value, ensure_ascii=False) + '\n')
+    write_private_text(tmp, json.dumps(value, ensure_ascii=False) + '\n')
     tmp.replace(path)
 
 
@@ -145,12 +184,11 @@ def writes_summary(brief, result, events):
 
 def register_outcome(run, failure, route, directory):
     """Keep a locked pool streak across concurrent runs."""
-    home = Path.home()
-    state = Path(os.environ.get('GEMINI_APP_RUN_STATE_DIR', str(home / '.local/share/gemini-app-kit/state')))
-    state.mkdir(parents=True, exist_ok=True)
+    state = state_dir()
+    ensure_private_dir(state)
     ledger = state / 'gemini-app-health.json'
     pause = state / PAUSE_FILE
-    with (state / 'gemini-app-health.lock').open('a') as lock:
+    with open_private(state / 'gemini-app-health.lock') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = read_json(ledger)
         recent = records.get('recent', [])

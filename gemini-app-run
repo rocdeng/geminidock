@@ -40,10 +40,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from run_status import read_json
+from run_status import read_json, state_dir, ensure_private_dir, write_private_text, append_private_line, open_private
 HELPER_SRC = SCRIPT_DIR / "ax_helper.swift"
 HELPER_BIN = Path(os.environ.get("GEMINI_APP_RUN_HELPER_BIN", str(SCRIPT_DIR / "gemini-ax-helper")))
-STATE_DIR = Path(os.environ.get("GEMINI_APP_RUN_STATE_DIR", "/tmp/gemini-app-run-state"))
+STATE_DIR = state_dir()
 TASKS_DIR = STATE_DIR / "tasks"
 LOCK_FILE = STATE_DIR / "dispatch.lock"
 LOCK_QUEUE_DIR = STATE_DIR / "lock_queue"
@@ -215,7 +215,7 @@ def eprint(*args, **kwargs):
 
 
 def ensure_state_dirs():
-    TASKS_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(TASKS_DIR)
 
 
 def _helper_matches_host_arch(binary: Path) -> bool:
@@ -358,18 +358,34 @@ def get_lock_busy_alert_sec() -> float:
 def record_local_alert(kind: str, text: str) -> bool:
     """将告警或重启记录追加到本地 alerts.jsonl 并输出到 stderr，不依赖外部消息系统。"""
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(STATE_DIR)
         entry = {
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
             "kind": kind,
             "text": text,
         }
-        with (STATE_DIR / "alerts.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        append_private_line(STATE_DIR / "alerts.jsonl", json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
     eprint(f"[gemini-app-run] {text}")
     return True
+
+
+def record_tool_allowance(conv_id: str, tool_name: str, task_id: str = "") -> None:
+    """把每次自动点击「允许」的工具名追加到 tool_allowances.jsonl，供事后审计与制定过滤规则。"""
+    if not tool_name:
+        return
+    try:
+        ensure_private_dir(STATE_DIR)
+        entry = {
+            "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+            "conv_id": conv_id,
+            "task_id": task_id,
+            "tool": tool_name,
+        }
+        append_private_line(STATE_DIR / "tool_allowances.jsonl", json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def record_lock_busy_alert(task_id: str, conv_id: str, busy_sec: float) -> bool:
@@ -434,7 +450,7 @@ def record_helper_metric(subcmd: str, duration_sec: float, ok: bool, timeout: bo
     if subcmd not in ("conv-status", "dispatch"):
         return
     try:
-        HELPER_METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(HELPER_METRICS_FILE.parent)
         entry = {
             "ts": round(time.time(), 4),
             "subcmd": subcmd,
@@ -443,13 +459,12 @@ def record_helper_metric(subcmd: str, duration_sec: float, ok: bool, timeout: bo
             "timeout": bool(timeout),
             "code": int(code),
         }
-        with open(HELPER_METRICS_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        append_private_line(HELPER_METRICS_FILE, json.dumps(entry, ensure_ascii=False) + "\n")
         lines = HELPER_METRICS_FILE.read_text(encoding="utf-8").splitlines()
         if len(lines) > HELPER_METRICS_MAX_LINES:
             kept = "\n".join(lines[-HELPER_METRICS_KEEP_LINES:]) + "\n"
             tmp = HELPER_METRICS_FILE.with_suffix(".tmp")
-            tmp.write_text(kept, encoding="utf-8")
+            write_private_text(tmp, kept)
             tmp.replace(HELPER_METRICS_FILE)
     except OSError:
         pass
@@ -493,9 +508,9 @@ def load_app_health_state() -> dict:
 
 def save_app_health_state(state: dict) -> None:
     try:
-        APP_HEALTH_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(APP_HEALTH_STATE_FILE.parent)
         tmp = APP_HEALTH_STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_private_text(tmp, json.dumps(state, ensure_ascii=False, indent=2))
         tmp.replace(APP_HEALTH_STATE_FILE)
     except OSError:
         pass
@@ -850,7 +865,7 @@ def maybe_auto_restart_gemini_app_locked(
 def record_lock_hold(action: str, priority: int, wait_sec: float, hold_sec: float) -> None:
     """将每次持锁等待与持有时长追加记入 lock_hold.jsonl，便于排障与分布统计。"""
     try:
-        LOCK_HOLD_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(LOCK_HOLD_LOG_FILE.parent)
         entry = {
             "ts": round(time.time(), 4),
             "pid": os.getpid(),
@@ -859,8 +874,7 @@ def record_lock_hold(action: str, priority: int, wait_sec: float, hold_sec: floa
             "wait_sec": round(wait_sec, 4),
             "hold_sec": round(hold_sec, 4),
         }
-        with open(LOCK_HOLD_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        append_private_line(LOCK_HOLD_LOG_FILE, json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
@@ -923,7 +937,7 @@ def fair_lock(
     """两级优先级 + 先来先服务(FCFS)排队锁，底层仍由 dispatch.lock 互斥并记录每次持锁时长。"""
     global _HELD_LOCK_DEPTH
     ensure_state_dirs()
-    LOCK_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(LOCK_QUEUE_DIR)
     # 依据: 若同进程在持锁期间收到 SIGTERM/SIGINT 触发信号处理器内的 stop_active_conversation/release_pool_lease，
     # 必须直接重入复用已持有的锁，否则会在自身持锁帧上自我死锁直到 STOP_LOCK_WAIT_SEC 超时。
     if _HELD_LOCK_DEPTH > 0:
@@ -941,7 +955,7 @@ def fair_lock(
 
     # 纯非阻塞模式（如后台顺手点备份提示）：仅当队列为空且 flock 立即可得时拿锁
     if wait_sec == 0.0:
-        with open(LOCK_FILE, "a+") as lf:
+        with open_private(LOCK_FILE) as lf:
             if _list_live_tickets(time.time()):
                 yield False
                 return
@@ -970,13 +984,13 @@ def fair_lock(
     ticket_path = LOCK_QUEUE_DIR / ticket_name
     tmp_ticket = LOCK_QUEUE_DIR / f".{ticket_name}.{os.getpid()}.tmp"
     try:
-        tmp_ticket.write_text(f"{os.getpid()} {action}\n", encoding="utf-8")
+        write_private_text(tmp_ticket, f"{os.getpid()} {action}\n")
         os.replace(tmp_ticket, ticket_path)
     except OSError:
         tmp_ticket.unlink(missing_ok=True)
         # 退化到直接写 ticket
         try:
-            ticket_path.write_text(f"{os.getpid()} {action}\n", encoding="utf-8")
+            write_private_text(ticket_path, f"{os.getpid()} {action}\n")
         except OSError:
             pass
 
@@ -984,7 +998,7 @@ def fair_lock(
     acquired_ts = 0.0
     wait_actual = 0.0  # 依据: 实际等锁耗时初值为 0
     try:
-        with open(LOCK_FILE, "a+") as lf:
+        with open_private(LOCK_FILE) as lf:
             while True:
                 now_ts = time.time()
                 live = _list_live_tickets(now_ts)
@@ -1101,6 +1115,35 @@ def create_task_dir(project_dir: Path) -> tuple[str, Path]:
         except FileExistsError:
             candidate = f"{base}-{idx:02d}"
             idx += 1
+
+
+def warn_if_task_dir_not_ignored(project_dir: Path, task_dir: Path) -> None:
+    """目标目录位于 git 仓库内且 .gemini-task/ 未被忽略时，提示可能误提交任务书与结果。
+
+    只提示、不改写用户的 .gitignore；git 不可用或目录不在仓库内时保持静默。
+    """
+    git = shutil.which("git")
+    if not git:
+        return
+    try:
+        toplevel = subprocess.run(
+            [git, "-C", str(project_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if toplevel.returncode != 0:
+            return
+        tracked = subprocess.run(
+            [git, "-C", str(project_dir), "check-ignore", "-q", "--", str(task_dir / "result.md")],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    # 退出码 0 表示已被忽略；1 表示未被忽略；其他退出码不提示。
+    if tracked.returncode == 1:
+        eprint(
+            f"[gemini-app-run] 提示：{project_dir} 位于 git 仓库内，但 {task_dir.relative_to(project_dir).parts[0]}/ "
+            f"未被 .gitignore 忽略，任务书与结果可能被误提交。可自行将 .gemini-task/ 加入 .gitignore。"
+        )
 
 
 def build_prompt(project_dir: Path, mount_dir: str, task_id: str) -> str:
@@ -1360,7 +1403,7 @@ def downgrade_result_to_partial(result_path: Path, issues: list[str]) -> None:
 
 def save_state(state_file: Path, state: dict):
     tmp = state_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_private_text(tmp, json.dumps(state, ensure_ascii=False, indent=2))
     tmp.replace(state_file)
 
 
@@ -1467,7 +1510,7 @@ def save_pool(pool: dict):
     ensure_state_dirs()
     prune_idle_pool_entries(pool)
     tmp = POOL_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(pool, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_private_text(tmp, json.dumps(pool, ensure_ascii=False, indent=2))
     tmp.replace(POOL_FILE)
 
 
@@ -2269,6 +2312,7 @@ def cmd_run(args) -> int:
     except OSError as exc:
         eprint(f"错误：创建任务目录或拷贝任务书失败：{exc}")
         return 2
+    warn_if_task_dir_not_ignored(project_dir, task_dir)
 
     target_conv_id = (getattr(args, "conv_id", None) or "").strip()
     prompt = build_followup_prompt(project_dir, mount_dir, task_id) if target_conv_id else build_prompt(project_dir, mount_dir, task_id)
@@ -2959,6 +3003,7 @@ def cmd_run(args) -> int:
                             no_progress_continue_count = 0
                     state["continue_count"] = continue_count
                     if chk_data.get("tool_allowed"):
+                        record_tool_allowance(active_conv_id, chk_data["tool_allowed"], task_id)
                         eprint(f"[gemini-app-run] [{checked_iso}] 会话 {active_conv_id} 已允许工具 {chk_data['tool_allowed']}")
                         if no_progress_continue_count > 0:
                             no_progress_continue_count = 0
@@ -3155,6 +3200,8 @@ def cmd_run(args) -> int:
                                         return exit_code
                         else:
                             final_chk_ok, final_chk_data = try_check_conv_status_nonblocking(active_conv_id, allow_tool=True)
+                            if final_chk_data.get("tool_allowed"):
+                                record_tool_allowance(active_conv_id, final_chk_data["tool_allowed"], task_id)
                             if final_chk_ok and final_chk_data.get("conv_found"):
                                 if final_chk_data.get("tool_allowed") or final_chk_data.get("in_progress"):
                                     no_progress_continue_count = 0

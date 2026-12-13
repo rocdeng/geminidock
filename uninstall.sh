@@ -33,6 +33,18 @@ done
 
 echo "=== 卸载 GeminiDock ==="
 
+# 拒绝会把 rm -rf 指向家目录、根目录或空值的卸载目录
+INSTALL_DIR_CANON="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || echo "$INSTALL_DIR")"
+HOME_CANON="$(cd "$HOME" 2>/dev/null && pwd -P || echo "$HOME")"
+if [[ -z "$INSTALL_DIR" || "$INSTALL_DIR_CANON" == "/" || "$INSTALL_DIR_CANON" == "$HOME_CANON" || "$INSTALL_DIR_CANON" == "/Users" || "$INSTALL_DIR_CANON" == "/private/tmp" ]]; then
+  echo "错误：拒绝卸载不安全的目录：'${INSTALL_DIR}'（不能为空，也不能是家目录、根目录或系统目录）" >&2
+  exit 1
+fi
+if [[ -d "$INSTALL_DIR_CANON" && ! -f "$INSTALL_DIR_CANON/gemini-app-run" ]]; then
+  echo "错误：卸载目录存在但没有 gemini-app-run 标记：'${INSTALL_DIR}'。为避免误删普通目录，已停止。" >&2
+  exit 1
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] 将停止并删除 LaunchAgent: $PLIST_PATH"
   echo "[dry-run] 将删除软链: $DOCK_LINK 与 $BIN_LINK"

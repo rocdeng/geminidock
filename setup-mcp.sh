@@ -52,6 +52,17 @@ fi
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
   echo "=== 卸载 desktop-commander MCP 网关 ==="
+  # 拒绝会把 rm -rf 指向家目录、根目录或空值的网关目录
+  MCP_DIR_CANON="$(cd "$MCP_DIR" 2>/dev/null && pwd -P || echo "$MCP_DIR")"
+  HOME_CANON="$(cd "$HOME" 2>/dev/null && pwd -P || echo "$HOME")"
+  if [[ -z "$MCP_DIR" || "$MCP_DIR_CANON" == "/" || "$MCP_DIR_CANON" == "$HOME_CANON" || "$MCP_DIR_CANON" == "/Users" || "$MCP_DIR_CANON" == "/private/tmp" ]]; then
+    echo "错误：拒绝卸载不安全的网关目录：'${MCP_DIR}'" >&2
+    exit 1
+  fi
+  if [[ -d "$MCP_DIR_CANON" && ! -f "$MCP_DIR_CANON/run-gateway.sh" ]]; then
+    echo "错误：网关目录存在但没有 run-gateway.sh 标记：'${MCP_DIR}'。为避免误删普通目录，已停止。" >&2
+    exit 1
+  fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "[dry-run] 将停止并删除 $PLIST_PATH"
     echo "[dry-run] 将删除目录 $MCP_DIR"
